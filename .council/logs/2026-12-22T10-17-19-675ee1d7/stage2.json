@@ -1,0 +1,133 @@
+{
+  "rankings": [
+    {
+      "model": "anthropic/claude-opus-5.5",
+      "ranking": "## Response A\n\n**Strengths**\n- The summary is accurate and well organised.\n- It correctly identifies the main security hygiene measures:\n  - randomised heredoc delimiters\n  - `stop-commands` tokens\n  - annotation escaping\n  - SHA-pinned workflow actions\n  - rejection of leading dashes in `snapshot` and `base`\n- The `shlex.split` ValueError crash is a real issue.\n- The `pin_check.py` network traceback is a real, minor issue.\n- The flag-injection concern for `file_paths` entries is plausible.\n\n**Weaknesses**\n- The review is shallow for code whose whole purpose is fail-closed gating. It misses every path where the action could go green without positive evidence:\n  - a missing or invalid `head_sha` skips the subject check\n  - a missing event payload reclassifies a PR event as non-PR\n  - unsupported glob syntax silently yields `not_applicable`\n  - the unescaped final `print(outputs[\"summary\"])` allows workflow-command injection\n  - `mark_not_run` leaves `verdict=pass` in place\n  - the gate subprocess has no timeout\n- It does not note that real enforcement depends on the omitted `action.yml`.\n- APPROVED is premature given these gaps.\n\n## Response B\n\n**Strengths**\n- Very thorough and well calibrated. Several findings are genuine and high value:\n  - Missing `head_sha` on a PR event skips subject validation, which is correctly framed as a violation of the \"positive evidence\" rule.\n  - `mark_not_run` leaving the top-level `verdict=pass` is a subtle, real downstream hazard.\n  - The lack of a top-level exception guard in `main()` breaks the artifact-first ordering.\n  - Critical behaviour lives in the omitted `action.yml`. B notes that the `INPUT_*` underscore and hyphen mapping and the empty-output handling must be verified.\n  - Glob subset limitations are correctly observed to fail open to `not_applicable`.\n  - The gate has no timeout.\n- Also offers:\n  - an incisive critique of the weak output-injection test\n  - test isolation concerns\n  - a suggestion to cross-check the merge commit's second parent\n- The NEEDS REVIEW verdict is justified by the omitted enforcement file.\n\n**Weaknesses**\n- Misses the unescaped final summary print, a real log-command injection sink.\n- Doesn't fully articulate the two-parent head commit problem, though recommendation 5 gestures toward it.\n- Rates the glob issue as Low when it is a fail-open path.\n\n## Response C\n\n**Strengths**\n- The most incisive security and correctness review. Its findings include:\n  - **Two-parent check:** a feature-branch head that merged base also has two parents. It passes the check, gets diffed only against its first parent, and still matches `head_sha`. This is a genuine fail-open that the others miss or only hint at.\n  - **Event loading:** `Event.load` turns a `pull_request` event with an unreadable payload into a non-PR event, disabling all subject checks. B only caught the `head_sha` half of this.\n  - **Summary print:** the final `print(outputs[\"summary\"])` is unescaped and includes the gate-provided `outcome_reason`, a real workflow-command injection after `stop-commands` ends. This finding is unique to C.\n  - **Globs:** fail-open glob semantics, including the newline-in-filename edge case.\n- Also covers the `shlex` crash, the missing timeout, and the dependency on the omitted enforcement step.\n- Clearly scoped (\"tests inspected, not executed\").\n- REJECTED is defensible, since there are concrete paths to green without full review.\n\n**Weaknesses**\n- Misses the `mark_not_run` verdict leakage and the `INPUT_*` mapping concern.\n- Some severity calls are slightly aggressive.\n\n## Overall\nC finds the most severe and accurate issues. B is close behind with excellent breadth. A is substantially weaker.\n\n```json\n{\n  \"ranking\": [\"Response C\", \"Response B\", \"Response A\"],\n  \"scores\": {\n    \"Response C\": 9,\n    \"Response B\": 8,\n    \"Response A\": 4\n  }\n}\n```",
+      "parsed_ranking": {
+        "ranking": [
+          "Response C",
+          "Response B",
+          "Response A"
+        ],
+        "scores": {
+          "Response C": 9,
+          "Response B": 8,
+          "Response A": 4
+        }
+      }
+    },
+    {
+      "model": "openai/gpt-6.1-sol",
+      "ranking": "## Response A\n\n**What it does well**\n- Clearly follows the requested review structure and explains the main components.\n- Recognizes genuine strengths: dependency injection, subprocess argument lists, randomized output delimiters, escaped annotations, and SHA-pinned workflow dependencies.\n- Correctly identifies malformed `file_paths` quoting as an unhandled exception.\n- Raises a useful argument-injection concern, particularly for the expanded `--file-paths` list.\n- Offers actionable fixes rather than merely listing problems.\n\n**What it does poorly**\n- **Its approval is not justified by its own findings or the available evidence.** An option-injection risk needs impact analysis before being dismissed as nonblocking, particularly in a review-enforcement tool.\n- Overstates security with claims that best practices are \u201cstrictly observed\u201d and that workflow-command injection is prevented. It misses the unescaped final summary logging, where a multiline gate-supplied reason can introduce a workflow command.\n- Misses the most important correctness problems: accepting any two-parent commit as evidence of whole-PR coverage, missing PR metadata disabling checks, and path-matcher limitations producing successful skips.\n- Declares production readiness without acknowledging that the omitted `action.yml` contains the actual enforcement step.\n- The flag-injection finding is too broad: the expanded file list is the clearest concern; scalar options may instead cause argument-parsing failures, depending on the CLI parser.\n- Several line citations are substantially inaccurate, reducing their usefulness.\n\n**Overall:** Readable and constructive, but materially overconfident and incomplete. Its verdict is the weakest of the three.\n\n## Response B\n\n**What it does well**\n- Provides a thorough, generally balanced review with concrete remediation.\n- Correctly distinguishes the script\u2019s deliberate zero exit status from the separately computed enforcement output.\n- Identifies the missing `action.yml` as a genuine limit on production verification.\n- Gives useful detail about explicit input environment mapping, including composite-action behavior.\n- Correctly identifies malformed quoting, missing head metadata, missing timeout, partial glob semantics, and opportunities to strengthen tests.\n- Its **NEEDS REVIEW** verdict is much better calibrated than A\u2019s approval.\n\n**What it does poorly**\n- Misses the final-summary workflow-command injection.\n- Notices that merge parents are not cross-checked, but treats this mainly as an opportunity to avoid an unnecessary council run. It does not identify the more consequential case: a feature-branch merge commit can pass the parent-count test while excluding earlier PR changes from the reviewed diff.\n- Its statement that nothing found permits a non-review to turn green under normal payloads conflicts with its own observation that unsupported path syntax can cause successful skips.\n- The glob discussion inaccurately groups brace expansion with GitHub\u2019s documented pattern features; character classes and `+` are stronger examples.\n- Recommending a top-level handler that \u201calways\u201d writes results is too absolute: the same filesystem failure may prevent writing the fallback.\n- Some findings are more speculative or preference-based than clearly defective, particularly rewriting preserved top-level verdict fields. The code explicitly describes preserving what the gate reported.\n- Approximate line numbers and a long, relatively flat issue list reduce prioritization.\n\n**Overall:** Helpful and comprehensive, with good uncertainty handling, but misses two important issues and understates the subject-validation weakness.\n\n## Response C\n\n**What it does well**\n- Provides the strongest prioritization and the best-supported verdict.\n- Explicitly states the review\u2019s scope and that tests were inspected rather than executed.\n- Identifies the key whole-PR validation flaw: **two parents do not establish that a commit is the synthetic PR merge commit**. Its feature-branch merge example explains the practical coverage gap.\n- Correctly connects unsupported glob syntax and newline-containing filenames to successful `not_applicable` outcomes, rather than treating them as cosmetic compatibility problems.\n- Covers both missing-metadata paths: event parsing can erase PR identity, and a missing head SHA separately bypasses subject validation.\n- Finds the final-summary logging injection sink that both other responses miss, and distinguishes it from protected annotation and output-file channels.\n- Separates confirmed Python issues from the unverified enforcement behavior in the omitted action definition.\n- Gives focused regression-test recommendations.\n\n**What it does poorly**\n- The precise exploitability of the merge-history case still depends partly on the omitted core gate implementation, especially how it populates `head_sha`. The response could more explicitly distinguish the demonstrably insufficient wrapper check from downstream behavior.\n- Timeout and output-size concerns are reasonable hardening findings, but are less directly demonstrated than the fail-open correctness issues.\n- It could give more attention to the supplied pin-check implementation and the possible `file_paths` option-injection issue.\n\n**Overall:** The most accurate, actionable, and security-conscious review. Its rejection rests on concrete correctness gaps rather than merely missing context.\n\n```json\n{\n  \"ranking\": [\"Response C\", \"Response B\", \"Response A\"],\n  \"scores\": {\n    \"Response C\": 9,\n    \"Response B\": 7,\n    \"Response A\": 4\n  }\n}\n```",
+      "parsed_ranking": {
+        "ranking": [
+          "Response C",
+          "Response B",
+          "Response A"
+        ],
+        "scores": {
+          "Response C": 9,
+          "Response B": 7,
+          "Response A": 4
+        }
+      }
+    },
+    {
+      "model": "google/gemini-4-argon",
+      "ranking": "### Critique of Responses\n\n#### Response A\n- **Strengths**: \n  - Strictly adheres to the requested structure and cites exact, accurate file paths and line numbers.\n  - Identifies valid issues: `shlex.split` raising an unhandled `ValueError` on unmatched quotes (`scripts/council_gate.py:293, 342`), potential flag injection when `--file-paths` receives file names starting with `-` (`scripts/council_gate.py:283-295`), and unhandled `URLError` exceptions in `scripts/pin_check.py:62`.\n- **Weaknesses**:\n  - Misses several deeper logic and fail-open edge cases in the PR verification and path-filtering logic that Responses B and C catch.\n  - Does not note the critical architectural dependency on the omitted `action.yml` (since `main()` always returns `0` and relies on `action.yml` to enforce `step-exit`).\n\n#### Response B\n- **Strengths**:\n  - Very thorough review covering `council_gate.py`, `pin_check.py`, `.github/workflows/pin-check.yml`, and `tests/test_council_gate.py`.\n  - Properly highlights the crucial dependency on the omitted `action.yml`\u2014specifically that `main()` always exits `0` (requiring a subsequent step to fail closed on `step-exit`) and that composite actions do not automatically populate `INPUT_<NAME>` with underscores.\n  - Catches an important bug in `mark_not_run`: while it sets `gate[\"outcome\"] = \"not_run\"`, it preserves the original top-level `verdict` (e.g., `\"pass\"`), which could mislead consumers reading the `verdict` output.\n  - Identifies the `shlex.split` crash, missing `event.head_sha` bypass, glob syntax limitations (`[...]`), missing timeout on `real_gate`, and specific flaws in the unit tests (such as `test_output_file_cannot_be_injected` not actually testing a heredoc delimiter collision, and `os.chdir` mutating global state in `TestAgainstRealGit`).\n- **Weaknesses**:\n  - Approximate line numbers (`~L312`, `~L360`) are slightly shifted from the actual line numbers in `scripts/council_gate.py`.\n\n#### Response C\n- **Strengths**:\n  - Exceptional analysis of the security and correctness invariants described in the module's docstring (\"The step is green only on positive evidence\").\n  - **Issue 1** is a standout catch: checking `len(commit) != 3` only verifies that the commit is a two-parent merge commit, not that it is the PR's synthetic merge commit. If a developer merged the base branch into their feature branch and passed the feature branch head without `base`, `len(commit) == 3` and `head_sha` matches `event.head_sha`, resulting in an incomplete review passing as green.\n  - **Issue 2** identifies that `_glob_to_regex` both escapes `[...]` character classes and compiles regexes without `re.DOTALL` (so `.*` fails to match filenames with newlines), both of which fail open to `not_applicable` (exit 0).\n  - **Issue 3** catches both aspects of `Event.load` failing open: if the event payload file cannot be read on a `pull_request` event, `Event.load` returns `is_pr=False`, bypassing all PR subject checks; and if `head_sha` is missing, step 5 is skipped.\n  - **Issue 4** catches that `print(outputs[\"summary\"], flush=True)` prints `outcome_reason` to stdout without `_escape_command` after `::stop-commands::` has already ended.\n  - Also catches the `shlex.split` unhandled `ValueError`, the missing timeout in `real_gate`, and the reliance on the omitted `action.yml` for enforcing `step-exit`.\n- **Weaknesses**:\n  - Line number citations for `scripts/council_gate.py` are systematically shifted higher than the actual lines in the snippet (e.g., citing lines up to `622` for a 535-line file).\n\n```json\n{\n  \"ranking\": [\"Response C\", \"Response B\", \"Response A\"],\n  \"scores\": {\n    \"Response C\": 9,\n    \"Response B\": 9,\n    \"Response A\": 7\n  }\n}\n```",
+      "parsed_ranking": {
+        "ranking": [
+          "Response C",
+          "Response B",
+          "Response A"
+        ],
+        "scores": {
+          "Response C": 9,
+          "Response B": 9,
+          "Response A": 7
+        }
+      }
+    }
+  ],
+  "label_to_model": {
+    "Response A": {
+      "model": "google/gemini-4-argon",
+      "display_index": 0
+    },
+    "Response B": {
+      "model": "anthropic/claude-opus-5.5",
+      "display_index": 1
+    },
+    "Response C": {
+      "model": "openai/gpt-6.1-sol",
+      "display_index": 2
+    }
+  },
+  "usage": {
+    "prompt_tokens": 69487,
+    "completion_tokens": 5222,
+    "total_tokens": 74709,
+    "requests": 3,
+    "cost_usd": 0.3433415,
+    "cost_estimated_usd": 0.0,
+    "cost_observed_usd": 0.3433415,
+    "cost_source": "provider",
+    "cost_sources": [
+      "provider"
+    ],
+    "cached_tokens": 0,
+    "cache_write_tokens": 18267,
+    "cost_known": true,
+    "by_model": {
+      "anthropic/claude-opus-5.5": {
+        "prompt_tokens": 29928,
+        "completion_tokens": 2010,
+        "total_tokens": 31938,
+        "cost_usd": 0.159912,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_estimated_usd": 0.0,
+        "cost_observed_usd": 0.159912,
+        "cost_source": "provider",
+        "cost_sources": [
+          "provider"
+        ],
+        "requests": 1,
+        "cost_known": true
+      },
+      "openai/gpt-6.1-sol": {
+        "prompt_tokens": 18270,
+        "completion_tokens": 1164,
+        "total_tokens": 19434,
+        "cost_usd": 0.0573135,
+        "cached_tokens": 0,
+        "cache_write_tokens": 18267,
+        "cost_estimated_usd": 0.0,
+        "cost_observed_usd": 0.0573135,
+        "cost_source": "provider",
+        "cost_sources": [
+          "provider"
+        ],
+        "requests": 1,
+        "cost_known": true
+      },
+      "google/gemini-4-argon": {
+        "prompt_tokens": 21289,
+        "completion_tokens": 2048,
+        "total_tokens": 23337,
+        "cost_usd": 0.126116,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_estimated_usd": 0.0,
+        "cost_observed_usd": 0.126116,
+        "cost_source": "provider",
+        "cost_sources": [
+          "provider"
+        ],
+        "requests": 1,
+        "cost_known": true
+      }
+    }
+  },
+  "timestamp": "2026-12-22T10:20:19.854173"
+}

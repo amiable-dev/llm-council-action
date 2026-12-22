@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1
+
+### Fixed
+- **`skip-draft` no longer trusts the triggering event alone.** A push followed within seconds by "ready for review" can leave only the push's run, whose event still says draft. The action then reported `not_applicable` (`draft`) and a green step on a pull request that was ready. It now asks GitHub whether the pull request is a draft at that moment and skips only on a yes. If it is no longer a draft, or GitHub does not answer, the pull request is reviewed.
+
+### Added
+- `github-token` input (default: the workflow token) for that question. It needs `pull-requests: read`. Without it, a draft is reviewed and a warning says why.
+
 ## 2.0.0
 
 The action now reports what the council decided by reading the gate's JSON result, and a review that did not happen can no longer show green. Design: llm-council [ADR-057](https://github.com/amiable-dev/llm-council/blob/master/docs/adr/ADR-057-council-gate-required-ci-lane.md). Needs llm-council-core 1.2.0 or later.

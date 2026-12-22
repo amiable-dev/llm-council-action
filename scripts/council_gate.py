@@ -18,6 +18,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -25,11 +26,14 @@ SCHEMA_VERSION = 1
 OUTCOMES = ("pass", "fail", "inconclusive", "not_run", "not_applicable")
 PR_EVENTS = ("pull_request", "pull_request_target")
 _SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _TRUE = ("true", "1", "yes", "on")
 _FALSE = ("false", "0", "no", "off")
 
 GitRunner = Callable[[Sequence[str]], Optional[str]]
 GateRunner = Callable[[List[str], Dict[str, str]], Tuple[int, str]]
+# Is the pull request a draft right now? None when that cannot be confirmed.
+DraftCheck = Callable[["Event"], Optional[bool]]
 
 
 # --------------------------------------------------------------------------
@@ -72,6 +76,8 @@ class Event:
     # A pull request event whose payload could not be read. The run is still
     # a pull request run; it is refused, not treated as something else.
     unreadable: bool = False
+    number: Optional[int] = None
+    repo: Optional[str] = None  # owner/name of the repository the PR targets
 
     @classmethod
     def load(cls, name: str, path: str) -> "Event":
@@ -90,7 +96,11 @@ class Event:
             return cls(name=name, is_pr=True, unreadable=True)
         head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
         base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
+        base_repo = base.get("repo") if isinstance(base.get("repo"), dict) else {}
+        number, repo = pr.get("number"), base_repo.get("full_name")
         return cls(
+            number=number if isinstance(number, int) and not isinstance(number, bool) and number > 0 else None,
+            repo=repo if isinstance(repo, str) and _REPO.match(repo) else None,
             name=name,
             is_pr=True,
             # Only a literal `true` is a draft. Unknown is "not a draft",
@@ -383,6 +393,7 @@ def run(
     git: GitRunner,
     gate: GateRunner,
     core_version: Optional[str] = None,
+    draft_now: Optional[DraftCheck] = None,
 ) -> Result:
     policy, policy_warnings = resolve_unclear_policy(inputs.unclear_policy, inputs.fail_on_unclear)
     notes: List[Tuple[str, str]] = [("warning", w) for w in policy_warnings]
@@ -426,9 +437,23 @@ def run(
         )
 
     # 1. A draft, when the caller asked to skip drafts.
+    #    The event says what the pull request was when the run was triggered.
+    #    A push followed at once by "ready for review" can leave only the
+    #    push's run, whose event still says draft. So the skip needs GitHub to
+    #    confirm the pull request is a draft now; without that, it is reviewed.
     if event.is_pr and event.draft and inputs.skip_draft.lower() in _TRUE:
-        notes.append(("notice", "Draft pull request: the council was not asked (skip-draft)."))
-        return finish(authored_document("not_applicable", "draft", **event_shas))
+        live = draft_now(event) if draft_now is not None else None
+        if live is True:
+            notes.append(("notice", "Draft pull request: the council was not asked (skip-draft)."))
+            return finish(authored_document("not_applicable", "draft", **event_shas))
+        if live is False:
+            notes.append(("notice", "The pull request is no longer a draft: reviewing it."))
+        else:
+            notes.append((
+                "warning",
+                "Could not confirm with GitHub that the pull request is still a draft, so it is "
+                "reviewed. Check the `github-token` input and its `pull-requests: read` permission.",
+            ))
 
     # 2. On a pull request the subject must be the whole pull request.
     #    A plain head commit without `base` would review its last commit only.
@@ -646,6 +671,34 @@ def real_gate(argv: List[str], extra_env: Dict[str, str]) -> Tuple[int, str]:
     return code, out
 
 
+def live_draft_check(env: Dict[str, str]) -> DraftCheck:
+    """Ask the GitHub API whether the pull request is a draft now."""
+
+    def check(event: Event) -> Optional[bool]:
+        token = env.get("INPUT_GITHUB_TOKEN", "").strip()
+        api = (env.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+        if not token or not event.repo or not event.number or not api.startswith("https://"):
+            return None
+        request = urllib.request.Request(
+            f"{api}/repos/{event.repo}/pulls/{event.number}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "llm-council-action",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310 - https only
+                data = json.load(response)
+        except (OSError, ValueError):
+            return None
+        draft = data.get("draft") if isinstance(data, dict) else None
+        return draft if isinstance(draft, bool) else None
+
+    return check
+
+
 def installed_core_version() -> Optional[str]:
     try:
         from importlib.metadata import version
@@ -659,7 +712,14 @@ def main() -> int:
     env = os.environ
     inputs = Inputs.from_env(dict(env))
     event = Event.load(env.get("GITHUB_EVENT_NAME", ""), env.get("GITHUB_EVENT_PATH", ""))
-    result = run(inputs, event, git=run_git, gate=real_gate, core_version=installed_core_version())
+    result = run(
+        inputs,
+        event,
+        git=run_git,
+        gate=real_gate,
+        core_version=installed_core_version(),
+        draft_now=live_draft_check(dict(env)),
+    )
 
     result_path = os.path.join(env.get("RUNNER_TEMP") or ".", "council-gate-result.json")
     with open(result_path, "w", encoding="utf-8") as handle:

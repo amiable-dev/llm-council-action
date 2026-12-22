@@ -1,0 +1,70 @@
+{
+  "synthesis": {
+    "model": "openai/gpt-6.1-sol",
+    "response": "{\n  \"findings\": [\n    {\n      \"severity\": \"critical\",\n      \"description\": \"scripts/council_gate.py: run() treats any two-parent commit as sufficient evidence of whole-PR coverage when base is omitted. A feature-branch head that merged the base branch can satisfy this check while its first-parent diff excludes earlier PR changes. Matching the reported head SHA does not establish complete coverage. Validate the merge's relationship to the event commits, or require an explicit validated base.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"critical\",\n      \"description\": \"scripts/council_gate.py: Event.load() converts an unreadable or malformed pull_request event payload into is_pr=False, disabling PR-specific coverage and subject checks. Separately, run() skips subject validation when event.head_sha is missing or invalid. Preserve PR identity from the event name and return not_run when required metadata cannot be validated.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"critical\",\n      \"description\": \"scripts/council_gate.py: _glob_to_regex() implements only a subset of the advertised GitHub paths semantics. Character classes are escaped as literals, and the regex used for ** does not match newline-containing filenames. any_path_matches() can therefore miss relevant changes and return a successful not_applicable result. Implement the advertised semantics or reject unsupported patterns rather than silently skipping review.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"critical\",\n      \"description\": \"scripts/council_gate.py: main() prints outputs['summary'] without escaping after real_gate() has restored workflow-command processing. summary_line() incorporates the gate-provided outcome_reason, so a multiline reason can introduce a GitHub workflow command. Protect this final logging sink as well as annotations and subprocess logs.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"major\",\n      \"description\": \"scripts/council_gate.py: shlex.split(inputs.file_paths) in run() and build_gate_argv() can raise ValueError for malformed quoting. The exception escapes main() before the result document and outputs are written, defeating the intended artifact-first failure reporting. Parse once, catch invalid input, and produce a structured not_run result.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"major\",\n      \"description\": \"scripts/council_gate.py: real_gate() has no subprocess timeout and captures all stdout in memory. A stalled process can consume the workflow's remaining runtime without producing the intended result artifact; excessive output can exhaust memory. Add a configurable timeout, subprocess cleanup, and bounded output handling.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"major\",\n      \"description\": \"scripts/council_gate.py: mark_not_run() changes the nested gate outcome and exit code but preserves top-level verdict and exit_code. outputs_for() can consequently publish outcome=not_run alongside verdict=pass after a subject mismatch. Although step_exit remains failing, downstream consumers can receive contradictory action outputs. Preserve the original result separately and make effective-result fields consistent.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"minor\",\n      \"description\": \"scripts/pin_check.py: main() does not handle network, JSON-decoding, or file-reading failures. These failures correctly produce a nonzero exit but leave a traceback instead of a focused diagnostic explaining that pin freshness could not be checked.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"minor\",\n      \"description\": \"tests/test_council_gate.py: test_output_file_cannot_be_injected() checks textual fragments rather than parsing the generated environment-file records and verifying exact recovered values. Strengthen the test with deterministic delimiter collision cases and a parser-level round trip.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"minor\",\n      \"description\": \"tests/test_council_gate.py: TestAgainstRealGit changes the process-wide working directory in setUpClass(). This interferes with concurrent tests, and a setup exception can prevent tearDownClass() from restoring it. Prefer subprocess cwd arguments or register cleanup before changing directories.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"info\",\n      \"description\": \"The omitted action.yml is required to verify actual enforcement. scripts/council_gate.py deliberately returns zero after publishing step-exit, so a subsequent step must reject failing, missing, or invalid enforcement outputs. The explicit environment mapping for hyphenated action inputs also needs verification; neither integration property can be established from the supplied files.\",\n      \"location\": null\n    },\n    {\n      \"severity\": \"info\",\n      \"description\": \"scripts/council_gate.py: build_gate_argv() expands file_paths directly after --file-paths. Leading-dash filenames may be interpreted as CLI options depending on the core argument parser. Argument lists prevent shell injection but do not establish protection against option injection; verify the core parser contract and add regression coverage.\",\n      \"location\": null\n    }\n  ],\n  \"verdict\": \"rejected\",\n  \"confidence\": 0.96,\n  \"rationale\": \"The strongest council reviews consistently identify approval-blocking gaps: insufficient evidence of whole-PR coverage, missing metadata disabling validation, path matching that can incorrectly skip review, and an unprotected workflow-command logging sink. These concrete defects justify rejection independently of the omitted enforcement configuration. The review was based on the supplied code and evaluations, not executed tests.\"\n}"
+  },
+  "aggregate_rankings": [
+    {
+      "model": "openai/gpt-6.1-sol",
+      "borda_score": 1.0,
+      "average_position": 1.0,
+      "average_score": 0.9,
+      "vote_count": 2,
+      "self_votes_excluded": true,
+      "rank": 1
+    },
+    {
+      "model": "anthropic/claude-opus-5.5",
+      "borda_score": 0.5,
+      "average_position": 2.0,
+      "average_score": 0.8,
+      "vote_count": 2,
+      "self_votes_excluded": true,
+      "rank": 2
+    },
+    {
+      "model": "google/gemini-4-argon",
+      "borda_score": 0.0,
+      "average_position": 3.0,
+      "average_score": 0.4,
+      "vote_count": 2,
+      "self_votes_excluded": true,
+      "rank": 3
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 15558,
+    "completion_tokens": 1478,
+    "total_tokens": 17036,
+    "requests": 1,
+    "cost_usd": 0.0536735,
+    "cost_estimated_usd": 0.0,
+    "cost_observed_usd": 0.0536735,
+    "cost_source": "provider",
+    "cost_sources": [
+      "provider"
+    ],
+    "cached_tokens": 0,
+    "cache_write_tokens": 15555,
+    "cost_known": true,
+    "by_model": {
+      "openai/gpt-6.1-sol": {
+        "prompt_tokens": 15558,
+        "completion_tokens": 1478,
+        "total_tokens": 17036,
+        "cost_usd": 0.0536735,
+        "cached_tokens": 0,
+        "cache_write_tokens": 15555,
+        "cost_estimated_usd": 0.0,
+        "cost_observed_usd": 0.0536735,
+        "cost_source": "provider",
+        "cost_sources": [
+          "provider"
+        ],
+        "requests": 1,
+        "cost_known": true
+      }
+    }
+  },
+  "timestamp": "2026-12-22T10:20:49.784279"
+}

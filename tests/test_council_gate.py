@@ -72,10 +72,11 @@ DRAFT = cg.Event(name="pull_request", is_pr=True, draft=True, head_sha=HEAD, bas
 PUSH = cg.Event(name="push")
 
 
-def run(inputs=None, event=PR, gate=None, git=None):
+def run(inputs=None, event=PR, gate=None, git=None, draft_now=None):
     inputs = inputs or cg.Inputs(snapshot=MERGE)
     gate = gate if gate is not None else FakeGate(json.dumps(gate_doc()))
-    return cg.run(inputs, event, git=git or fake_git(), gate=gate, core_version="1.2.0"), gate
+    return cg.run(inputs, event, git=git or fake_git(), gate=gate, core_version="1.2.0",
+                  draft_now=draft_now), gate
 
 
 class TestStepColour(unittest.TestCase):
@@ -166,13 +167,46 @@ class TestUnclearPolicy(unittest.TestCase):
 
 class TestDraftAndPaths(unittest.TestCase):
     def test_draft_with_skip_draft_is_not_applicable_and_the_gate_is_not_called(self):
-        result, gate = run(cg.Inputs(snapshot=MERGE, skip_draft="true"), event=DRAFT)
+        result, gate = run(cg.Inputs(snapshot=MERGE, skip_draft="true"), event=DRAFT,
+                           draft_now=lambda event: True)
         g = result.document["gate"]
         self.assertEqual((g["outcome"], g["outcome_reason"]), ("not_applicable", "draft"))
         self.assertEqual((g["reviewed_sha"], g["head_sha"], g["base_sha"]), (MERGE, HEAD, BASE))
         self.assertNotIn("verdict", result.document)
         self.assertEqual(result.step_exit, 0)
         self.assertEqual(gate.calls, [])
+
+    def test_a_draft_event_for_a_pull_request_that_is_now_ready_is_reviewed(self):
+        # Push and "ready for review" seconds apart: only the push's run
+        # survives, and its event still says draft.
+        result, gate = run(cg.Inputs(snapshot=MERGE, skip_draft="true"), event=DRAFT,
+                           draft_now=lambda event: False)
+        self.assertEqual(result.document["gate"]["outcome"], "pass")
+        self.assertEqual(len(gate.calls), 1)
+
+    def test_a_draft_that_cannot_be_confirmed_is_reviewed(self):
+        for check in (None, lambda event: None):
+            result, gate = run(cg.Inputs(snapshot=MERGE, skip_draft="true"), event=DRAFT, draft_now=check)
+            self.assertEqual(result.document["gate"]["outcome"], "pass")
+            self.assertEqual(len(gate.calls), 1)
+            self.assertTrue(any(level == "warning" for level, _ in result.annotations))
+
+    def test_github_is_not_asked_unless_the_event_says_draft(self):
+        def boom(event):
+            raise AssertionError("asked")
+
+        run(cg.Inputs(snapshot=MERGE, skip_draft="true"), event=PR, draft_now=boom)
+        run(cg.Inputs(snapshot=MERGE), event=DRAFT, draft_now=boom)
+
+    def test_the_live_check_gives_unknown_without_a_token_or_identity(self):
+        event = cg.Event(name="pull_request", is_pr=True, draft=True, head_sha=HEAD, number=7, repo="o/r")
+        self.assertIsNone(cg.live_draft_check({})(event))
+        self.assertIsNone(cg.live_draft_check({"INPUT_GITHUB_TOKEN": "t", "GITHUB_API_URL": "http://x"})(event))
+        nameless = cg.Event(name="pull_request", is_pr=True, draft=True, head_sha=HEAD)
+        self.assertIsNone(cg.live_draft_check({"INPUT_GITHUB_TOKEN": "t"})(nameless))
+        # An unreachable API is unknown, not an error.
+        self.assertIsNone(cg.live_draft_check(
+            {"INPUT_GITHUB_TOKEN": "t", "GITHUB_API_URL": "https://127.0.0.1:1"})(event))
 
     def test_draft_without_skip_draft_is_reviewed(self):
         _, gate = run(event=DRAFT)
@@ -391,8 +425,17 @@ class TestEvent(unittest.TestCase):
             os.unlink(handle.name)
 
     def test_pull_request(self):
-        event = self.load("pull_request", {"pull_request": {"draft": True, "head": {"sha": HEAD}, "base": {"sha": BASE}}})
+        event = self.load("pull_request", {"pull_request": {
+            "number": 12, "draft": True, "head": {"sha": HEAD},
+            "base": {"sha": BASE, "repo": {"full_name": "owner/repo.name"}}}})
         self.assertEqual((event.is_pr, event.draft, event.head_sha, event.base_sha), (True, True, HEAD, BASE))
+        self.assertEqual((event.number, event.repo), (12, "owner/repo.name"))
+
+    def test_identity_that_could_change_the_request_is_dropped(self):
+        event = self.load("pull_request", {"pull_request": {
+            "number": "12/../x", "draft": True, "head": {"sha": HEAD},
+            "base": {"sha": BASE, "repo": {"full_name": "owner/repo/../../x"}}}})
+        self.assertEqual((event.number, event.repo), (None, None))
 
     def test_draft_must_be_literally_true(self):
         event = self.load("pull_request", {"pull_request": {"draft": "true", "head": {"sha": HEAD}}})
