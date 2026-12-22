@@ -31,6 +31,10 @@ inputs:
     description: 'When true, a draft pull request is not reviewed and the step is green with outcome not_applicable.'
     required: false
     default: 'false'
+  github-token:
+    description: 'Token used to ask GitHub whether a pull request is still a draft before skip-draft skips it. Needs pull-requests: read. When the answer is unavailable, the pull request is reviewed.'
+    required: false
+    default: ${{ github.token }}
   structured-findings:
     description: 'Ask the chairman for structured findings, so the verdict is computed from them (sets LLM_COUNCIL_STRUCTURED_FINDINGS for this step).'
     required: false
@@ -174,6 +178,7 @@ runs:
         INPUT_FILE_PATHS: ${{ inputs.file-paths }}
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_SKIP_DRAFT: ${{ inputs.skip-draft }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_STRUCTURED_FINDINGS: ${{ inputs.structured-findings }}
         INPUT_UNCLEAR_POLICY: ${{ inputs.unclear-policy }}
         INPUT_FAIL_ON_UNCLEAR: ${{ inputs.fail-on-unclear }}

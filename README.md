@@ -63,7 +63,8 @@ Leave `snapshot` at its default on a pull request. The default is the merge comm
 | `tier` | `quick`, `balanced`, `high` or `reasoning`. | the llm-council default (`balanced`) |
 | `file-paths` | Specific files to review, space-separated. | what the commit changed |
 | `paths` | Globs, one per line. When no changed path matches, the council is not asked and the outcome is `not_applicable`. `*` stays in one directory, `**` crosses directories, `?` is one character, `!glob` excludes. Character classes (`[ab]`), braces and escapes are not supported and are refused. | none (always review) |
-| `skip-draft` | `true`: a draft pull request is not reviewed and the outcome is `not_applicable`. | `false` |
+| `skip-draft` | `true`: a draft pull request is not reviewed and the outcome is `not_applicable`. The action first asks GitHub whether the pull request is still a draft; if it is not, or GitHub does not answer, it is reviewed. | `false` |
+| `github-token` | Token for that question. Needs `pull-requests: read`. | `${{ github.token }}` |
 | `structured-findings` | Ask for structured findings, so the verdict is computed from them and not read from prose. | `true` |
 | `unclear-policy` | What `inconclusive` does to the step: `fail` or `pass`. | `fail` |
 | `upload-result` | `true`: upload the result JSON as an artifact named `council-gate-<sha>` (the PR head when known, otherwise the reviewed commit). See the warning below. | `false` |

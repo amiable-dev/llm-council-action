@@ -30,6 +30,9 @@ jobs:
   # The action itself, with no API key: nothing here can spend.
   self-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -39,6 +42,15 @@ jobs:
         id: na
         uses: ./
         with:
+          paths: 'no-such-directory/**'
+
+      # On a draft PR this asks GitHub and ends not_applicable (draft); on a
+      # ready PR or a push it ends not_applicable (no_matching_paths).
+      - name: Skip-draft
+        id: draft
+        uses: ./
+        with:
+          skip-draft: true
           paths: 'no-such-directory/**'
 
       - name: Unresolvable snapshot
@@ -67,6 +79,11 @@ jobs:
         env:
           NA_OUTCOME: ${{ steps.na.outputs.outcome }}
           NA_REASON: ${{ steps.na.outputs.outcome-reason }}
+          DRAFT_OUTCOME: ${{ steps.draft.outputs.outcome }}
+          DRAFT_REASON: ${{ steps.draft.outputs.outcome-reason }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
           BAD_OUTCOME: ${{ steps.bad.outputs.outcome }}
           BAD_REASON: ${{ steps.bad.outputs.outcome-reason }}
           BAD_STEP: ${{ steps.bad.outcome }}
@@ -80,6 +97,17 @@ jobs:
           test "$BAD_OUTCOME" = "not_run"
           test "$BAD_REASON" = "invalid_snapshot"
           test "$BAD_STEP" = "failure"
+          echo "draft: $DRAFT_OUTCOME/$DRAFT_REASON is_draft=$IS_DRAFT"
+          test "$DRAFT_OUTCOME" = "not_applicable"
+          # A re-run keeps the original event. If the PR has left draft since,
+          # the event says draft and GitHub says ready: the skip must not apply.
+          LIVE_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .draft 2>/dev/null || echo unknown)"
+          echo "live draft: $LIVE_DRAFT"
+          if [ "$IS_DRAFT" = "true" ] && [ "$LIVE_DRAFT" = "true" ]; then
+            test "$DRAFT_REASON" = "draft"
+          else
+            test "$DRAFT_REASON" = "no_matching_paths"
+          fi
           echo "nokey: $NOKEY_OUTCOME/$NOKEY_REASON step=$NOKEY_STEP"
           test "$NOKEY_OUTCOME" = "not_run"
           test "$NOKEY_STEP" = "failure"
