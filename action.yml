@@ -7,19 +7,48 @@ branding:
   color: 'green'
 
 inputs:
-  command:
-    description: 'Command to run: gate, verify, or review'
-    required: false
-    default: 'gate'
   snapshot:
-    description: 'Git snapshot/SHA to verify'
+    description: 'Commit to review. On a pull request, leave the default (the merge commit) or pass `base` as well.'
     required: false
     default: ${{ github.sha }}
-  file-paths:
-    description: 'Specific file paths to verify (space-separated)'
+  base:
+    description: 'Commit the change is measured against (`gate --base`). Use it to review a pull request head commit.'
     required: false
+    default: ''
+  tier:
+    description: 'Verification tier: quick, balanced, high or reasoning. Empty uses the llm-council default.'
+    required: false
+    default: ''
+  file-paths:
+    description: 'Specific file paths to review (space-separated). Empty reviews what the commit changed.'
+    required: false
+    default: ''
+  paths:
+    description: 'Globs, one per line. When no changed path matches, the council is not asked and the step is green with outcome not_applicable.'
+    required: false
+    default: ''
+  skip-draft:
+    description: 'When true, a draft pull request is not reviewed and the step is green with outcome not_applicable.'
+    required: false
+    default: 'false'
+  structured-findings:
+    description: 'Ask the chairman for structured findings, so the verdict is computed from them (sets LLM_COUNCIL_STRUCTURED_FINDINGS for this step).'
+    required: false
+    default: 'true'
+  unclear-policy:
+    description: 'What an inconclusive result does to the step: fail (default) or pass. It never applies to a review that did not run.'
+    required: false
+    default: ''
+  upload-result:
+    description: 'Upload the result JSON as an artifact named council-gate-<sha>. The document contains the findings and is readable by anyone who can read the repository.'
+    required: false
+    default: 'false'
+  result-retention-days:
+    description: 'Retention for the uploaded result. Empty uses the repository default.'
+    required: false
+    default: ''
   confidence-threshold:
-    description: 'Minimum confidence score to pass (0.0-1.0)'
+    description: 'Passed to `gate --confidence-threshold`. It cannot change a verdict computed from structured findings; it applies only when the verdict source is legacy.'
     required: false
     default: '0.8'
   rubric-focus:
@@ -27,7 +56,7 @@ inputs:
     required: false
     default: 'General'
   version:
-    description: 'llm-council-core version to install (default: latest stable)'
+    description: 'llm-council-core version to install, or `latest`. Needs 1.2.0 or later.'
     required: false
     default: '1.2.0'
   python-version:
@@ -35,189 +64,141 @@ inputs:
     required: false
     default: '3.11'
   fail-on-unclear:
-    description: 'Fail the action when verdict is UNCLEAR (exit code 2)'
+    description: 'Deprecated. true means unclear-policy: fail, false means unclear-policy: pass. unclear-policy wins when both are set.'
     required: false
-    default: 'false'
+    default: ''
+  command:
+    description: 'Deprecated and ignored. Only `gate` was ever supported.'
+    required: false
+    default: ''
 
 outputs:
+  result-path:
+    description: 'Path of the result JSON on the runner'
+    value: ${{ steps.gate.outputs.result-path }}
+  outcome:
+    description: 'pass, fail, inconclusive, not_run or not_applicable. Read this, not the colour of the check.'
+    value: ${{ steps.gate.outputs.outcome }}
+  outcome-reason:
+    description: 'Why the outcome is inconclusive, not_run or not_applicable'
+    value: ${{ steps.gate.outputs.outcome-reason }}
   verdict:
-    description: 'Verdict: PASS, FAIL, or UNCLEAR'
+    description: 'The verify verdict: pass, fail or unclear. Empty when the council was not asked.'
     value: ${{ steps.gate.outputs.verdict }}
-  exit-code:
-    description: 'Exit code: 0=PASS, 1=FAIL, 2=UNCLEAR'
-    value: ${{ steps.gate.outputs.exit_code }}
+  unclear-reason:
+    description: 'The verify result''s unclear_reason'
+    value: ${{ steps.gate.outputs.unclear-reason }}
+  verdict-source:
+    description: 'mechanical (computed from structured findings), legacy or chairman_disabled'
+    value: ${{ steps.gate.outputs.verdict-source }}
+  findings-critical:
+    description: 'Number of critical findings. Empty, not 0, unless verdict-source is mechanical.'
+    value: ${{ steps.gate.outputs.findings-critical }}
+  findings-major:
+    description: 'Number of major findings. Empty, not 0, unless verdict-source is mechanical.'
+    value: ${{ steps.gate.outputs.findings-major }}
+  findings-minor:
+    description: 'Number of minor findings. Empty, not 0, unless verdict-source is mechanical.'
+    value: ${{ steps.gate.outputs.findings-minor }}
+  coverage-status:
+    description: 'complete, acknowledged, incomplete or unknown'
+    value: ${{ steps.gate.outputs.coverage-status }}
+  verification-id:
+    description: 'Id of the verification run'
+    value: ${{ steps.gate.outputs.verification-id }}
+  reviewed-sha:
+    description: 'The commit the council was given'
+    value: ${{ steps.gate.outputs.reviewed-sha }}
+  head-sha:
+    description: 'The pull request head, when the reviewed commit is a merge commit'
+    value: ${{ steps.gate.outputs.head-sha }}
+  base-sha:
+    description: 'The commit the changed set was computed against'
+    value: ${{ steps.gate.outputs.base-sha }}
+  core-version:
+    description: 'The llm-council-core version that ran'
+    value: ${{ steps.gate.outputs.core-version }}
+  schema-version:
+    description: 'gate.schema_version of the result'
+    value: ${{ steps.gate.outputs.schema-version }}
   confidence:
-    description: 'Aggregate confidence score (0.0-1.0)'
+    description: 'Telemetry only. No verdict computed from structured findings depends on it.'
     value: ${{ steps.gate.outputs.confidence }}
+  exit-code:
+    description: 'Exit code of the gate: 0 pass, 1 fail, 2 inconclusive or not run, 3 nothing reviewable. Empty for not_applicable.'
+    value: ${{ steps.gate.outputs.exit-code }}
   summary:
-    description: 'Human-readable summary of evaluation'
+    description: 'One line: the outcome and its reason'
     value: ${{ steps.gate.outputs.summary }}
   transcript-path:
-    description: 'Path to verification transcript (if generated)'
-    value: ${{ steps.gate.outputs.transcript_path }}
+    description: 'Path to the verification transcript on the runner, when there is one'
+    value: ${{ steps.gate.outputs.transcript-path }}
 
 runs:
   using: 'composite'
   steps:
     - name: Setup Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
 
     - name: Cache pip dependencies
-      uses: actions/cache@v4
-      id: cache-pip
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ~/.cache/pip
         key: llm-council-${{ inputs.version }}-${{ runner.os }}-py${{ inputs.python-version }}
         restore-keys: |
           llm-council-${{ inputs.version }}-${{ runner.os }}-
-          llm-council-
 
     - name: Install llm-council-core
       shell: bash
+      env:
+        CORE_VERSION: ${{ inputs.version }}
       run: |
         echo "::group::Installing llm-council-core"
-        if [ "${{ inputs.version }}" = "latest" ]; then
-          pip install --quiet 'llm-council-core[http]'
+        if [ "$CORE_VERSION" = "latest" ]; then
+          python -m pip install --quiet 'llm-council-core[http]'
         else
-          pip install --quiet "llm-council-core[http]==${{ inputs.version }}"
+          python -m pip install --quiet "llm-council-core[http]==$CORE_VERSION"
         fi
         echo "Installed version: $(llm-council --version)"
         echo "::endgroup::"
 
-    - name: Run LLM Council
+    - name: Run LLM Council gate
       id: gate
       shell: bash
       env:
-        OPENROUTER_API_KEY: ${{ env.OPENROUTER_API_KEY }}
-        OPENAI_API_KEY: ${{ env.OPENAI_API_KEY }}
-        ANTHROPIC_API_KEY: ${{ env.ANTHROPIC_API_KEY }}
-      run: |
-        set +e  # Don't exit on error - we handle exit codes
+        INPUT_SNAPSHOT: ${{ inputs.snapshot }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_TIER: ${{ inputs.tier }}
+        INPUT_FILE_PATHS: ${{ inputs.file-paths }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_SKIP_DRAFT: ${{ inputs.skip-draft }}
+        INPUT_STRUCTURED_FINDINGS: ${{ inputs.structured-findings }}
+        INPUT_UNCLEAR_POLICY: ${{ inputs.unclear-policy }}
+        INPUT_FAIL_ON_UNCLEAR: ${{ inputs.fail-on-unclear }}
+        INPUT_CONFIDENCE_THRESHOLD: ${{ inputs.confidence-threshold }}
+        INPUT_RUBRIC_FOCUS: ${{ inputs.rubric-focus }}
+        INPUT_COMMAND: ${{ inputs.command }}
+      run: python "$GITHUB_ACTION_PATH/scripts/council_gate.py"
 
-        # Build command
-        CMD="llm-council ${{ inputs.command }}"
-        CMD="$CMD --snapshot ${{ inputs.snapshot }}"
-        CMD="$CMD --confidence-threshold ${{ inputs.confidence-threshold }}"
+    - name: Upload result
+      if: ${{ inputs.upload-result == 'true' && steps.gate.outputs.result-path != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ steps.gate.outputs.artifact-name }}
+        path: ${{ steps.gate.outputs.result-path }}
+        retention-days: ${{ inputs.result-retention-days }}
+        if-no-files-found: error
+        overwrite: true
 
-        if [ -n "${{ inputs.file-paths }}" ]; then
-          CMD="$CMD --file-paths ${{ inputs.file-paths }}"
-        fi
-
-        if [ "${{ inputs.rubric-focus }}" != "General" ]; then
-          CMD="$CMD --rubric-focus ${{ inputs.rubric-focus }}"
-        fi
-
-        echo "::group::Running: $CMD"
-
-        # Capture output
-        OUTPUT=$(mktemp)
-        $CMD 2>&1 | tee "$OUTPUT"
-        EXIT_CODE=${PIPESTATUS[0]}
-
-        echo "::endgroup::"
-
-        # Map exit code to verdict
-        case $EXIT_CODE in
-          0) VERDICT="PASS" ;;
-          1) VERDICT="FAIL" ;;
-          2) VERDICT="UNCLEAR" ;;
-          *) VERDICT="ERROR" ;;
-        esac
-
-        # Extract confidence from output (if present)
-        CONFIDENCE=$(grep -oP 'confidence[:\s]+\K[0-9.]+' "$OUTPUT" | head -1 || echo "N/A")
-
-        # Set outputs
-        echo "verdict=$VERDICT" >> $GITHUB_OUTPUT
-        echo "exit_code=$EXIT_CODE" >> $GITHUB_OUTPUT
-        echo "confidence=$CONFIDENCE" >> $GITHUB_OUTPUT
-
-        # Multi-line summary
-        {
-          echo 'summary<<EOF'
-          cat "$OUTPUT"
-          echo 'EOF'
-        } >> $GITHUB_OUTPUT
-
-        # Check for transcript path
-        TRANSCRIPT=$(grep -oP 'transcript[:\s]+\K[^\s]+' "$OUTPUT" | head -1 || echo "")
-        echo "transcript_path=$TRANSCRIPT" >> $GITHUB_OUTPUT
-
-        # Store for step summary
-        echo "$VERDICT" > /tmp/council_verdict
-        echo "$CONFIDENCE" > /tmp/council_confidence
-        cat "$OUTPUT" > /tmp/council_output
-
-        rm "$OUTPUT"
-
-    - name: Generate Step Summary
-      if: always()
+    - name: Enforce the outcome
       shell: bash
+      env:
+        STEP_EXIT: ${{ steps.gate.outputs.step-exit }}
       run: |
-        VERDICT=$(cat /tmp/council_verdict 2>/dev/null || echo "UNKNOWN")
-        CONFIDENCE=$(cat /tmp/council_confidence 2>/dev/null || echo "N/A")
-
-        # Emoji based on verdict
-        case $VERDICT in
-          PASS) EMOJI="✅" ;;
-          FAIL) EMOJI="❌" ;;
-          UNCLEAR) EMOJI="⚠️" ;;
-          *) EMOJI="❓" ;;
-        esac
-
-        cat >> $GITHUB_STEP_SUMMARY << EOF
-        ## $EMOJI LLM Council Quality Gate: $VERDICT
-
-        | Metric | Value |
-        |--------|-------|
-        | **Verdict** | $VERDICT |
-        | **Confidence** | $CONFIDENCE |
-        | **Threshold** | ${{ inputs.confidence-threshold }} |
-        | **Snapshot** | \`${{ inputs.snapshot }}\` |
-        | **Focus** | ${{ inputs.rubric-focus }} |
-
-        <details>
-        <summary>Full Output</summary>
-
-        \`\`\`
-        $(cat /tmp/council_output 2>/dev/null || echo "No output captured")
-        \`\`\`
-
-        </details>
-
-        ---
-        *Evaluated by [LLM Council](https://github.com/amiable-dev/llm-council) v${{ inputs.version }}*
-        EOF
-
-    - name: Handle Exit Code
-      if: always()
-      shell: bash
-      run: |
-        EXIT_CODE=${{ steps.gate.outputs.exit_code }}
-        VERDICT=${{ steps.gate.outputs.verdict }}
-
-        case $EXIT_CODE in
-          0)
-            echo "::notice::LLM Council quality gate PASSED"
-            exit 0
-            ;;
-          1)
-            echo "::error::LLM Council quality gate FAILED"
-            exit 1
-            ;;
-          2)
-            if [ "${{ inputs.fail-on-unclear }}" = "true" ]; then
-              echo "::error::LLM Council verdict UNCLEAR (fail-on-unclear enabled)"
-              exit 1
-            else
-              echo "::warning::LLM Council verdict UNCLEAR - manual review recommended"
-              exit 0
-            fi
-            ;;
-          *)
-            echo "::error::LLM Council encountered an error (exit code: $EXIT_CODE)"
-            exit 1
-            ;;
-        esac
+        # Green only when the gate step said so. A missing value is red.
+        if [ "$STEP_EXIT" = "0" ]; then
+          exit 0
+        fi
+        exit 1

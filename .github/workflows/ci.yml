@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Unit tests (standard library only)
+        run: python -m unittest discover -s tests -v
+      - name: Install the pinned llm-council-core
+        run: |
+          PIN="$(python -c "import sys; sys.path.insert(0, 'scripts'); import pin_check as p; print('.'.join(map(str, p.default_pin(open('action.yml').read()))))")"
+          python -m pip install --quiet "llm-council-core==$PIN" jsonschema
+      - name: Schema contract
+        run: |
+          python -m unittest tests.test_schema_contract -v 2>&1 | tee contract.log
+          ! grep -q "skipped" contract.log
+
+  # The action itself, with no API key: nothing here can spend.
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: No matching path
+        id: na
+        uses: ./
+        with:
+          paths: 'no-such-directory/**'
+
+      - name: Unresolvable snapshot
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          snapshot: 0000000000000000000000000000000000000000
+          unclear-policy: pass
+
+      # The council is asked and has no key. This must be not_run and red even
+      # when the caller tolerates an unsure council.
+      - name: No API key
+        id: nokey
+        continue-on-error: true
+        uses: ./
+        with:
+          unclear-policy: pass
+          tier: quick
+        env:
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          ANTHROPIC_API_KEY: ''
+
+      - name: Check all three
+        env:
+          NA_OUTCOME: ${{ steps.na.outputs.outcome }}
+          NA_REASON: ${{ steps.na.outputs.outcome-reason }}
+          BAD_OUTCOME: ${{ steps.bad.outputs.outcome }}
+          BAD_REASON: ${{ steps.bad.outputs.outcome-reason }}
+          BAD_STEP: ${{ steps.bad.outcome }}
+          NOKEY_OUTCOME: ${{ steps.nokey.outputs.outcome }}
+          NOKEY_REASON: ${{ steps.nokey.outputs.outcome-reason }}
+          NOKEY_STEP: ${{ steps.nokey.outcome }}
+        run: |
+          echo "na: $NA_OUTCOME/$NA_REASON  bad: $BAD_OUTCOME/$BAD_REASON step=$BAD_STEP"
+          test "$NA_OUTCOME" = "not_applicable"
+          test "$NA_REASON" = "no_matching_paths"
+          test "$BAD_OUTCOME" = "not_run"
+          test "$BAD_REASON" = "invalid_snapshot"
+          test "$BAD_STEP" = "failure"
+          echo "nokey: $NOKEY_OUTCOME/$NOKEY_REASON step=$NOKEY_STEP"
+          test "$NOKEY_OUTCOME" = "not_run"
+          test "$NOKEY_STEP" = "failure"
