@@ -82,6 +82,8 @@ jobs:
           DRAFT_OUTCOME: ${{ steps.draft.outputs.outcome }}
           DRAFT_REASON: ${{ steps.draft.outputs.outcome-reason }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
           BAD_OUTCOME: ${{ steps.bad.outputs.outcome }}
           BAD_REASON: ${{ steps.bad.outputs.outcome-reason }}
           BAD_STEP: ${{ steps.bad.outcome }}
@@ -97,7 +99,15 @@ jobs:
           test "$BAD_STEP" = "failure"
           echo "draft: $DRAFT_OUTCOME/$DRAFT_REASON is_draft=$IS_DRAFT"
           test "$DRAFT_OUTCOME" = "not_applicable"
-          if [ "$IS_DRAFT" = "true" ]; then test "$DRAFT_REASON" = "draft"; else test "$DRAFT_REASON" = "no_matching_paths"; fi
+          # A re-run keeps the original event. If the PR has left draft since,
+          # the event says draft and GitHub says ready: the skip must not apply.
+          LIVE_DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .draft 2>/dev/null || echo unknown)"
+          echo "live draft: $LIVE_DRAFT"
+          if [ "$IS_DRAFT" = "true" ] && [ "$LIVE_DRAFT" = "true" ]; then
+            test "$DRAFT_REASON" = "draft"
+          else
+            test "$DRAFT_REASON" = "no_matching_paths"
+          fi
           echo "nokey: $NOKEY_OUTCOME/$NOKEY_REASON step=$NOKEY_STEP"
           test "$NOKEY_OUTCOME" = "not_run"
           test "$NOKEY_STEP" = "failure"
