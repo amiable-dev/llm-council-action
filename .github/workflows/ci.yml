@@ -49,13 +49,30 @@ jobs:
           snapshot: 0000000000000000000000000000000000000000
           unclear-policy: pass
 
-      - name: Check both
+      # The council is asked and has no key. This must be not_run and red even
+      # when the caller tolerates an unsure council.
+      - name: No API key
+        id: nokey
+        continue-on-error: true
+        uses: ./
+        with:
+          unclear-policy: pass
+          tier: quick
+        env:
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          ANTHROPIC_API_KEY: ''
+
+      - name: Check all three
         env:
           NA_OUTCOME: ${{ steps.na.outputs.outcome }}
           NA_REASON: ${{ steps.na.outputs.outcome-reason }}
           BAD_OUTCOME: ${{ steps.bad.outputs.outcome }}
           BAD_REASON: ${{ steps.bad.outputs.outcome-reason }}
           BAD_STEP: ${{ steps.bad.outcome }}
+          NOKEY_OUTCOME: ${{ steps.nokey.outputs.outcome }}
+          NOKEY_REASON: ${{ steps.nokey.outputs.outcome-reason }}
+          NOKEY_STEP: ${{ steps.nokey.outcome }}
         run: |
           echo "na: $NA_OUTCOME/$NA_REASON  bad: $BAD_OUTCOME/$BAD_REASON step=$BAD_STEP"
           test "$NA_OUTCOME" = "not_applicable"
@@ -63,3 +80,6 @@ jobs:
           test "$BAD_OUTCOME" = "not_run"
           test "$BAD_REASON" = "invalid_snapshot"
           test "$BAD_STEP" = "failure"
+          echo "nokey: $NOKEY_OUTCOME/$NOKEY_REASON step=$NOKEY_STEP"
+          test "$NOKEY_OUTCOME" = "not_run"
+          test "$NOKEY_STEP" = "failure"
