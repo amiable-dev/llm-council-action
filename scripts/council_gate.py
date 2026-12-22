@@ -69,9 +69,14 @@ class Event:
     draft: bool = False
     head_sha: Optional[str] = None
     base_sha: Optional[str] = None
+    # A pull request event whose payload could not be read. The run is still
+    # a pull request run; it is refused, not treated as something else.
+    unreadable: bool = False
 
     @classmethod
     def load(cls, name: str, path: str) -> "Event":
+        if name not in PR_EVENTS:
+            return cls(name=name)
         payload: Dict[str, Any] = {}
         try:
             with open(path, encoding="utf-8") as handle:
@@ -81,8 +86,8 @@ class Event:
         except (OSError, ValueError):
             payload = {}
         pr = payload.get("pull_request")
-        if name not in PR_EVENTS or not isinstance(pr, dict):
-            return cls(name=name)
+        if not isinstance(pr, dict):
+            return cls(name=name, is_pr=True, unreadable=True)
         head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
         base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
         return cls(
@@ -93,6 +98,7 @@ class Event:
             draft=pr.get("draft") is True,
             head_sha=_sha_or_none(head.get("sha")),
             base_sha=_sha_or_none(base.get("sha")),
+            unreadable=_sha_or_none(head.get("sha")) is None,
         )
 
 
@@ -130,6 +136,16 @@ def resolve_unclear_policy(unclear_policy: str, fail_on_unclear: str) -> Tuple[s
 # --------------------------------------------------------------------------
 
 
+_UNSUPPORTED_GLOB = re.compile(r"[\[\]{}\\]")
+
+
+def unsupported_globs(globs: Sequence[str]) -> List[str]:
+    """Globs using syntax this filter does not implement (character classes,
+    braces, escapes). They are refused: a pattern that silently matches
+    nothing would skip a review."""
+    return [g for g in globs if _UNSUPPORTED_GLOB.search(g) or g in ("!", "")]
+
+
 def _glob_to_regex(glob: str) -> "re.Pattern[str]":
     out, i = [], 0
     while i < len(glob):
@@ -148,7 +164,7 @@ def _glob_to_regex(glob: str) -> "re.Pattern[str]":
         else:
             out.append(re.escape(glob[i]))
             i += 1
-    return re.compile("^" + "".join(out) + "$")
+    return re.compile("".join(out), re.DOTALL)
 
 
 def parse_globs(text: str) -> List[str]:
@@ -164,11 +180,11 @@ def parse_globs(text: str) -> List[str]:
 def any_path_matches(paths: Sequence[str], globs: Sequence[str]) -> bool:
     """GitHub `paths:` semantics: `*` stays in one directory, `**` crosses
     them, and a `!pattern` removes what earlier patterns matched."""
-    compiled = [(g.startswith("!"), _glob_to_regex(g.lstrip("!"))) for g in globs]
+    compiled = [(g.startswith("!"), _glob_to_regex(g[1:] if g.startswith("!") else g)) for g in globs]
     for path in paths:
         matched = False
         for negated, regex in compiled:
-            if regex.match(path):
+            if regex.fullmatch(path):
                 matched = not negated
         if matched:
             return True
@@ -293,12 +309,20 @@ def read_gate_output(text: str) -> Tuple[Optional[Dict[str, Any]], str]:
 def mark_not_run(doc: Dict[str, Any], reason: str, detail: str) -> Dict[str, Any]:
     """Turn a gate document into `not_run`, keeping what the gate reported."""
     gate = dict(doc["gate"])
-    gate["gate_outcome_before_action"] = gate.get("outcome")
+    out = dict(doc)
+    # What the gate said, kept apart so no reader takes it for the result.
+    out["gate_result_before_action"] = {
+        "outcome": gate.get("outcome"),
+        "outcome_reason": gate.get("outcome_reason"),
+        "verdict": doc.get("verdict"),
+        "exit_code": doc.get("exit_code"),
+    }
     gate["outcome"] = "not_run"
     gate["outcome_reason"] = reason
     gate["exit_code"] = 2
-    out = dict(doc)
     out["gate"] = gate
+    out["verdict"] = "unclear"
+    out["exit_code"] = 2
     out["action_note"] = detail
     return out
 
@@ -324,6 +348,18 @@ def decide_step(outcome: Any, unclear_policy: str) -> int:
     return 1
 
 
+def parse_file_paths(text: str) -> Optional[List[str]]:
+    """The `file-paths` input as a list, or None when it cannot be used:
+    unbalanced quotes, or an entry the gate would read as an option."""
+    try:
+        files = shlex.split(text)
+    except ValueError:
+        return None
+    if any(f.startswith("-") for f in files):
+        return None
+    return files
+
+
 def build_gate_argv(inputs: Inputs) -> List[str]:
     argv = ["llm-council", "gate", "--snapshot", inputs.snapshot, "--output-format", "json"]
     if inputs.base:
@@ -334,7 +370,7 @@ def build_gate_argv(inputs: Inputs) -> List[str]:
         argv += ["--confidence-threshold", inputs.confidence_threshold]
     if inputs.rubric_focus and inputs.rubric_focus != "General":
         argv += ["--rubric-focus", inputs.rubric_focus]
-    files = shlex.split(inputs.file_paths)
+    files = parse_file_paths(inputs.file_paths) or []
     if files:
         argv += ["--file-paths", *files]
     return argv
@@ -376,6 +412,18 @@ def run(
         notes.append(("warning", "`command` is deprecated and does nothing. Remove the input."))
     if inputs.snapshot.startswith("-") or inputs.base.startswith("-"):
         return not_run("invalid_input", "`snapshot` and `base` must be commits, not options.")
+    files = parse_file_paths(inputs.file_paths)
+    if files is None:
+        return not_run(
+            "invalid_input",
+            "`file-paths` has unbalanced quotes or an entry that starts with `-`.",
+        )
+    if event.unreadable:
+        return not_run(
+            "event_unreadable",
+            "This is a pull request run and its event payload has no readable head commit, "
+            "so the result could not be tied to the pull request.",
+        )
 
     # 1. A draft, when the caller asked to skip drafts.
     if event.is_pr and event.draft and inputs.skip_draft.lower() in _TRUE:
@@ -384,18 +432,27 @@ def run(
 
     # 2. On a pull request the subject must be the whole pull request.
     #    A plain head commit without `base` would review its last commit only.
-    if event.is_pr and not inputs.base and not shlex.split(inputs.file_paths):
+    #    A merge commit qualifies only when it is the merge of this pull
+    #    request's head: any other merge is diffed against an unrelated parent.
+    if event.is_pr and not inputs.base and not files:
         commit = commit_and_parents(git, inputs.snapshot)
-        if commit is not None and len(commit) != 3:
+        if commit is not None and (len(commit) != 3 or commit[2] != event.head_sha):
             return not_run(
                 "subject_incomplete",
-                "On a pull request, `snapshot` must be the merge commit (the default, with "
-                "`fetch-depth: 0` on checkout) or come with `base`. Otherwise only the last "
-                "commit would be reviewed.",
+                "On a pull request, `snapshot` must be the pull request's merge commit (the "
+                "default, with `fetch-depth: 0` on checkout) or come with `base`. Otherwise "
+                "only part of the pull request would be reviewed.",
             )
 
     # 3. No changed path the caller cares about.
     globs = parse_globs(inputs.paths)
+    bad_globs = unsupported_globs(globs)
+    if bad_globs:
+        return not_run(
+            "invalid_input",
+            "`paths` supports `*`, `**`, `?` and a leading `!` only. Not supported: "
+            + ", ".join(bad_globs[:5]),
+        )
     if globs:
         changed = changed_paths(git, inputs.snapshot, inputs.base)
         if changed is None:
@@ -418,7 +475,7 @@ def run(
 
     # 5. On a pull request, the result must be about this pull request.
     #    A result that is already `not_run` keeps the gate's own reason.
-    if event.is_pr and event.head_sha and doc["gate"]["outcome"] != "not_run":
+    if event.is_pr and doc["gate"]["outcome"] != "not_run":
         g = doc["gate"]
         reported = g.get("head_sha") or g.get("reviewed_sha")
         if reported != event.head_sha:
@@ -491,8 +548,14 @@ def outputs_for(doc: Dict[str, Any], result_path: str, step_exit: int) -> Dict[s
 
 def summary_line(doc: Dict[str, Any]) -> str:
     gate = doc.get("gate") or {}
-    outcome, reason = _text(gate.get("outcome")), _text(gate.get("outcome_reason"))
+    outcome, reason = _one_line(gate.get("outcome")), _one_line(gate.get("outcome_reason"))
     return f"LLM Council gate: {outcome}" + (f" ({reason})" if reason else "")
+
+
+def _one_line(value: Any) -> str:
+    """Printable, on one line, and unable to start a workflow command."""
+    text = "".join(ch if ch.isprintable() else " " for ch in _text(value))
+    return text.replace("::", ": :")[:200]
 
 
 _HEADLINES = {

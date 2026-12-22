@@ -62,7 +62,7 @@ Leave `snapshot` at its default on a pull request. The default is the merge comm
 | `base` | Commit the change is measured against (`gate --base`). The changed set becomes everything between the merge base and `snapshot`. | none |
 | `tier` | `quick`, `balanced`, `high` or `reasoning`. | the llm-council default (`balanced`) |
 | `file-paths` | Specific files to review, space-separated. | what the commit changed |
-| `paths` | Globs, one per line. When no changed path matches, the council is not asked and the outcome is `not_applicable`. `*` stays in one directory, `**` crosses directories, `!glob` excludes. | none (always review) |
+| `paths` | Globs, one per line. When no changed path matches, the council is not asked and the outcome is `not_applicable`. `*` stays in one directory, `**` crosses directories, `?` is one character, `!glob` excludes. Character classes (`[ab]`), braces and escapes are not supported and are refused. | none (always review) |
 | `skip-draft` | `true`: a draft pull request is not reviewed and the outcome is `not_applicable`. | `false` |
 | `structured-findings` | Ask for structured findings, so the verdict is computed from them and not read from prose. | `true` |
 | `unclear-policy` | What `inconclusive` does to the step: `fail` or `pass`. | `fail` |
@@ -107,11 +107,12 @@ The gate's own reasons are listed in the [gate JSON reference](https://github.co
 |---|---|---|
 | `not_applicable` | `draft` | Draft pull request and `skip-draft: true`. |
 | `not_applicable` | `no_matching_paths` | No changed path matches `paths`. |
-| `not_run` | `subject_incomplete` | On a pull request, `snapshot` is not a merge commit and no `base` was given. |
+| `not_run` | `subject_incomplete` | On a pull request, `snapshot` is not the pull request's merge commit and no `base` was given. |
+| `not_run` | `event_unreadable` | A pull request run whose event payload has no readable head commit. |
 | `not_run` | `subject_mismatch` | The result is about a different commit than the pull request head. |
 | `not_run` | `changed_paths_unavailable` | `paths` is set and the changed files could not be listed. Check out with `fetch-depth: 0`. |
 | `not_run` | `no_output`, `output_not_json`, `no_gate_object`, `unknown_schema_version`, `unknown_outcome` | The gate printed nothing the action can read. The usual cause is `version` below 1.2.0. |
-| `not_run` | `invalid_input`, `unsupported_command` | An input the action will not pass on. |
+| `not_run` | `invalid_input`, `unsupported_command` | An input the action will not pass on: a `snapshot`, `base` or `file-paths` entry that starts with `-`, unbalanced quotes in `file-paths`, unsupported glob syntax in `paths`, or a `command` other than `gate`. |
 
 ## Using it as a required check
 

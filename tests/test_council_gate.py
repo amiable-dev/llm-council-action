@@ -204,6 +204,17 @@ class TestDraftAndPaths(unittest.TestCase):
         result, _ = run(inputs, git=fake_git(changed=()))
         self.assertEqual(result.document["gate"]["outcome"], "not_applicable")
 
+    def test_glob_syntax_this_filter_does_not_implement_is_refused(self):
+        for glob in ("src/[ab]*.py", "src/{a,b}/**", "src/\\*.py", "!"):
+            result, gate = run(cg.Inputs(snapshot=MERGE, paths="docs/**\n" + glob))
+            g = result.document["gate"]
+            self.assertEqual((g["outcome"], g["outcome_reason"]), ("not_run", "invalid_input"), glob)
+            self.assertEqual(gate.calls, [])
+
+    def test_a_path_with_a_newline_still_matches(self):
+        self.assertTrue(cg.any_path_matches(["src/a\nb.py"], ["src/**"]))
+        self.assertFalse(cg.any_path_matches(["src/a.py\n"], ["src/a.py"]))
+
     def test_globs(self):
         match = cg.any_path_matches
         self.assertTrue(match(["src/a/b.py"], ["src/**"]))
@@ -223,6 +234,13 @@ class TestPullRequestSubject(unittest.TestCase):
         result, gate = run(cg.Inputs(snapshot=HEAD), git=fake_git(parents=(HEAD, OTHER)))
         g = result.document["gate"]
         self.assertEqual((g["outcome"], g["outcome_reason"]), ("not_run", "subject_incomplete"))
+        self.assertEqual(gate.calls, [])
+
+    def test_a_merge_commit_that_is_not_this_prs_merge_is_refused(self):
+        # A PR head that merged the base branch in: two parents, but its
+        # first-parent diff is not the pull request.
+        result, gate = run(cg.Inputs(snapshot=HEAD), git=fake_git(parents=(HEAD, OTHER, BASE)))
+        self.assertEqual(result.document["gate"]["outcome_reason"], "subject_incomplete")
         self.assertEqual(gate.calls, [])
 
     def test_a_head_commit_with_base_is_reviewed(self):
@@ -250,7 +268,10 @@ class TestPullRequestSubject(unittest.TestCase):
         g = result.document["gate"]
         self.assertEqual((g["outcome"], g["outcome_reason"]), ("not_run", "subject_mismatch"))
         self.assertEqual(g["exit_code"], 2)
-        self.assertEqual(g["gate_outcome_before_action"], "pass")
+        # The document does not contradict itself, and keeps what the gate said.
+        self.assertEqual((result.document["verdict"], result.document["exit_code"]), ("unclear", 2))
+        self.assertEqual(result.document["gate_result_before_action"]["verdict"], "pass")
+        self.assertEqual(cg.outputs_for(result.document, "p", 1)["verdict"], "unclear")
         self.assertEqual(result.step_exit, 1)
 
     def test_a_pass_with_no_commit_is_not_run(self):
@@ -291,6 +312,12 @@ class TestInvocation(unittest.TestCase):
             result, gate = run(inputs)
             self.assertEqual(result.document["gate"]["outcome_reason"], "invalid_input")
             self.assertEqual(gate.calls, [])
+
+    def test_unusable_file_paths_are_refused(self):
+        for value in ("a.py 'unclosed", "a.py --output-format text", "-x"):
+            result, gate = run(cg.Inputs(snapshot=MERGE, file_paths=value))
+            self.assertEqual(result.document["gate"]["outcome_reason"], "invalid_input", value)
+            self.assertEqual((result.step_exit, gate.calls), (1, []))
 
     def test_command_other_than_gate_is_not_run(self):
         result, gate = run(cg.Inputs(snapshot=MERGE, command="verify"))
@@ -343,6 +370,13 @@ class TestOutputs(unittest.TestCase):
             self.assertIn("LLM Council gate", text)
         self.assertIn("a.py:1: bad|thing", cg.step_summary(docs[1], cg.outputs_for(docs[1], "p", 1), "fail"))
 
+    def test_the_summary_line_cannot_start_a_new_command(self):
+        doc = gate_doc("not_run", "x\n::error::pwned\r::warning::y")
+        line = cg.summary_line(doc)
+        self.assertNotIn("\n", line)
+        self.assertNotIn("\r", line)
+        self.assertNotIn("::", line)
+
     def test_annotation_text_cannot_start_a_new_command(self):
         self.assertEqual(cg._escape_command("a\n::error::b%"), "a%0A::error::b%25")
 
@@ -366,7 +400,16 @@ class TestEvent(unittest.TestCase):
 
     def test_push_and_missing_file(self):
         self.assertFalse(self.load("push", {"pull_request": {"draft": True}}).is_pr)
-        self.assertFalse(cg.Event.load("pull_request", "/nonexistent/event.json").is_pr)
+
+    def test_an_unreadable_pull_request_event_is_still_a_pull_request(self):
+        for event in (cg.Event.load("pull_request", "/nonexistent/event.json"),
+                      self.load("pull_request", {"pull_request": "nope"}),
+                      self.load("pull_request", {"pull_request": {"head": {"sha": "short"}}})):
+            self.assertTrue(event.is_pr and event.unreadable)
+            result, gate = run(event=event)
+            g = result.document["gate"]
+            self.assertEqual((g["outcome"], g["outcome_reason"]), ("not_run", "event_unreadable"))
+            self.assertEqual((result.step_exit, gate.calls), (1, []))
 
 
 class TestAgainstRealGit(unittest.TestCase):

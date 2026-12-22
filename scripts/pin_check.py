@@ -58,10 +58,14 @@ def check(pin: Optional[Version], latest: Optional[Version]) -> Tuple[bool, str]
 
 
 def main() -> int:
-    with open("action.yml", encoding="utf-8") as handle:
-        pin = default_pin(handle.read())
-    with urllib.request.urlopen(PYPI_URL, timeout=30) as response:  # noqa: S310 - fixed https URL
-        releases = json.load(response).get("releases", {})
+    try:
+        with open("action.yml", encoding="utf-8") as handle:
+            pin = default_pin(handle.read())
+        with urllib.request.urlopen(PYPI_URL, timeout=30) as response:  # noqa: S310 - fixed https URL
+            releases = json.load(response).get("releases", {})
+    except (OSError, ValueError) as exc:
+        print(f"::error::The pin could not be checked ({type(exc).__name__}).")
+        return 1
     ok, message = check(pin, latest_stable(releases))
     print(("::notice::" if ok else "::error::") + message)
     return 0 if ok else 1
