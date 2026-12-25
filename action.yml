@@ -62,7 +62,7 @@ inputs:
   version:
     description: 'llm-council-core version to install, or `latest`. Needs 1.2.0 or later.'
     required: false
-    default: '1.3.0'
+    default: '1.4.0'
   python-version:
     description: 'Python version to use'
     required: false
